@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from pathlib import Path
 from typing import List, Optional
@@ -93,10 +94,12 @@ CENTERS = [
 
 MODEL_PATH = Path(__file__).resolve().parents[2] / "ml" / "models" / "std_classifier.keras"
 CLASSES_PATH = Path(__file__).resolve().parents[2] / "ml" / "models" / "classes.txt"
+LIGHTWEIGHT_MODEL_PATH = Path(__file__).resolve().parent / "model" / "lightweight_image_model.json"
 MODEL_CONFIDENCE_THRESHOLD = 0.78
 NEGATIVE_CLASSES = {"no_relacionado", "imagen_no_apta", "otra_infeccion"}
 _image_model = None
 _class_names: list[str] = []
+_lightweight_model = None
 
 
 @app.get("/health")
@@ -194,7 +197,8 @@ async def image_screening(
         return no_model_result(quality)
 
     label, confidence, probabilities = prediction
-    if label in NEGATIVE_CLASSES or confidence < MODEL_CONFIDENCE_THRESHOLD:
+    threshold = get_prediction_threshold()
+    if label in NEGATIVE_CLASSES or confidence < threshold:
         return ImageResult(
             risk_level="No se identifican signos evaluables de una ITS en esta imagen",
             detected_condition=None,
@@ -285,6 +289,10 @@ def no_model_result(quality: str) -> ImageResult:
 
 
 def predict_image(content: bytes) -> Optional[tuple[str, float, dict[str, float]]]:
+    lightweight_prediction = predict_with_lightweight_model(content)
+    if lightweight_prediction is not None:
+        return lightweight_prediction
+
     model = get_image_model()
     if model is None or not _class_names:
         return None
@@ -305,6 +313,76 @@ def predict_image(content: bytes) -> Optional[tuple[str, float, dict[str, float]
         for index, value in enumerate(predictions)
     }
     return label, confidence, probabilities
+
+
+def predict_with_lightweight_model(
+    content: bytes,
+) -> Optional[tuple[str, float, dict[str, float]]]:
+    model = get_lightweight_model()
+    if model is None:
+        return None
+    try:
+        features = np.asarray(extract_lightweight_features(content), dtype=np.float32)
+    except Exception:
+        return None
+
+    scores = {}
+    for class_name, centroid in model["centroids"].items():
+        centroid_array = np.asarray(centroid, dtype=np.float32)
+        distance = float(np.linalg.norm(features - centroid_array))
+        scores[class_name] = 1.0 / (1.0 + distance)
+    total = sum(scores.values())
+    if total <= 0:
+        return None
+    probabilities = {
+        class_name: round(score / total, 4) for class_name, score in scores.items()
+    }
+    label = max(probabilities, key=probabilities.get)
+    confidence = float(probabilities[label])
+    return label, confidence, probabilities
+
+
+def extract_lightweight_features(content: bytes) -> list[float]:
+    with Image.open(BytesIO(content)) as img:
+        img = ImageOps.exif_transpose(img).convert("RGB").resize((224, 224))
+        array = np.asarray(img, dtype=np.float32) / 255.0
+    gray = np.mean(array, axis=2)
+    color_means = array.mean(axis=(0, 1))
+    color_stds = array.std(axis=(0, 1))
+    hist_features = []
+    for channel in range(3):
+        hist, _ = np.histogram(array[:, :, channel], bins=8, range=(0, 1), density=True)
+        hist_features.extend(hist.tolist())
+    gx = np.diff(gray, axis=1)
+    gy = np.diff(gray, axis=0)
+    edge_mean = float((np.abs(gx).mean() + np.abs(gy).mean()) / 2)
+    edge_std = float((np.abs(gx).std() + np.abs(gy).std()) / 2)
+    return [
+        *color_means.tolist(),
+        *color_stds.tolist(),
+        *hist_features,
+        float(gray.mean()),
+        float(gray.std()),
+        edge_mean,
+        edge_std,
+    ]
+
+
+def get_lightweight_model():
+    global _lightweight_model
+    if _lightweight_model is not None:
+        return _lightweight_model
+    if not LIGHTWEIGHT_MODEL_PATH.exists():
+        return None
+    _lightweight_model = json.loads(LIGHTWEIGHT_MODEL_PATH.read_text(encoding="utf-8"))
+    return _lightweight_model
+
+
+def get_prediction_threshold() -> float:
+    lightweight_model = get_lightweight_model()
+    if lightweight_model is not None:
+        return float(lightweight_model.get("threshold", 0.58))
+    return MODEL_CONFIDENCE_THRESHOLD
 
 
 def get_image_model():
