@@ -29,6 +29,39 @@ Prueba en el navegador:
 http://127.0.0.1:8000/docs
 ```
 
+## Backend real para la APK
+
+Para que la app funcione sin USB, el backend debe estar publicado en internet con HTTPS.
+
+Opcion recomendada para este prototipo:
+
+1. Sube este repositorio completo a GitHub.
+2. En Render, crea un `Blueprint` usando `render.yaml` o crea un Web Service Docker con `rootDir: backend`.
+3. Espera a que Render entregue una URL parecida a:
+
+```text
+https://salud-sexual-bolivia-api.onrender.com
+```
+
+4. Verifica:
+
+```text
+https://salud-sexual-bolivia-api.onrender.com/health
+```
+
+5. Compila la APK apuntando a esa URL:
+
+```powershell
+cd frontend
+.\build_production_apk.ps1 -ApiBaseUrl "https://salud-sexual-bolivia-api.onrender.com"
+```
+
+La APK final queda en:
+
+```text
+frontend/build/app/outputs/flutter-apk/app-release.apk
+```
+
 Endpoints principales:
 
 - `POST /chat/messages`

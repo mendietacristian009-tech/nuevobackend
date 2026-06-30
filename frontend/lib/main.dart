@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -48,7 +49,9 @@ class SaludSexualApp extends StatelessWidget {
 }
 
 class ApiClient {
-  ApiClient({this.baseUrl = 'http://127.0.0.1:8000'});
+  ApiClient(
+      {this.baseUrl = const String.fromEnvironment('API_BASE_URL',
+          defaultValue: 'http://127.0.0.1:8000')});
   final String baseUrl;
 
   Future<String> askChat(String message) async {
@@ -72,7 +75,7 @@ class ApiClient {
     req.fields['audience'] =
         audience == LearningAudience.women ? 'women' : 'men';
     req.files.add(await http.MultipartFile.fromPath('image', image.path));
-    final streamed = await req.send();
+    final streamed = await req.send().timeout(const Duration(seconds: 25));
     return jsonDecode(await streamed.stream.bytesToString())
         as Map<String, dynamic>;
   }
@@ -353,6 +356,11 @@ class _ImageDiagnosisScreenState extends State<ImageDiagnosisScreen> {
       if (!mounted) return;
       Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => ResultScreen(result: result)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(
+              'No se pudo analizar la imagen. Verifica que el backend este encendido.')));
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -377,16 +385,7 @@ class ResultScreen extends StatelessWidget {
         return _formatCondition(value);
       }
     }
-
-    final probabilities =
-        (result['probabilities'] as Map<String, dynamic>?) ?? {};
-    if (probabilities.isEmpty) return null;
-    final entries = probabilities.entries.where((entry) => entry.value is num);
-    if (entries.isEmpty) return null;
-    final best = entries.reduce((a, b) {
-      return (a.value as num).toDouble() >= (b.value as num).toDouble() ? a : b;
-    });
-    return _formatCondition(best.key);
+    return null;
   }
 
   String _formatCondition(String value) {
@@ -400,8 +399,9 @@ class ResultScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final probabilities =
-        (result['probabilities'] as Map<String, dynamic>?) ?? {};
+    final recommendations =
+        (result['recommendations'] as List<dynamic>?)?.cast<String>() ??
+            const <String>[];
     final condition = detectedCondition;
     return Scaffold(
         body: SafeArea(
@@ -419,20 +419,21 @@ class ResultScreen extends StatelessWidget {
         WarningBox(
             text: result['risk_level']?.toString() ?? 'Resultado preliminar'),
         const SizedBox(height: 12),
-        ...probabilities.entries.map((e) {
-          final value = (e.value as num).toDouble();
-          return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Expanded(child: Text(e.key.replaceAll('_', ' '))),
-                      Text('${(value * 100).round()}%')
-                    ]),
-                    LinearProgressIndicator(value: value)
-                  ]));
-        }),
+        if (recommendations.isNotEmpty) ...[
+          const Text('Recomendaciones',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
+          ...recommendations.map((text) => Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child:
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Icon(Icons.check_circle_outline,
+                    size: 18, color: appSuccess),
+                const SizedBox(width: 8),
+                Expanded(child: Text(text)),
+              ]))),
+          const SizedBox(height: 8),
+        ],
         const SizedBox(height: 12),
         const WarningBox(
             text:

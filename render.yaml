@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: salud-sexual-bolivia-api
+    runtime: docker
+    rootDir: backend
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production

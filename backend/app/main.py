@@ -1,10 +1,17 @@
 from io import BytesIO
+from pathlib import Path
 from typing import List, Optional
 
+import numpy as np
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
 from pydantic import BaseModel, Field
+
+try:
+    import tensorflow as tf
+except ImportError:
+    tf = None
 
 app = FastAPI(title="SaludSexual Bolivia API", version="0.2.0")
 app.add_middleware(
@@ -84,10 +91,26 @@ CENTERS = [
     ),
 ]
 
+MODEL_PATH = Path(__file__).resolve().parents[2] / "ml" / "models" / "std_classifier.keras"
+CLASSES_PATH = Path(__file__).resolve().parents[2] / "ml" / "models" / "classes.txt"
+MODEL_CONFIDENCE_THRESHOLD = 0.78
+NEGATIVE_CLASSES = {"no_relacionado", "imagen_no_apta", "otra_infeccion"}
+_image_model = None
+_class_names: list[str] = []
+
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/")
+def root():
+    return {
+        "name": "SaludSexual Bolivia API",
+        "status": "ok",
+        "docs": "/docs",
+    }
 
 
 @app.post("/chat/messages", response_model=ChatResponse)
@@ -166,21 +189,38 @@ async def image_screening(
             medical_notice="Esto no es un diagnostico medico.",
         )
 
-    probabilities = _mock_probabilities(content, audience)
-    detected_condition = max(probabilities, key=probabilities.get)
+    prediction = predict_image(content)
+    if prediction is None:
+        return no_model_result(quality)
+
+    label, confidence, probabilities = prediction
+    if label in NEGATIVE_CLASSES or confidence < MODEL_CONFIDENCE_THRESHOLD:
+        return ImageResult(
+            risk_level="No se identifican signos evaluables de una ITS en esta imagen",
+            detected_condition=None,
+            image_quality=quality,
+            probabilities={},
+            recommendations=[
+                "La imagen no muestra suficientes elementos para orientar una condicion especifica.",
+                "Si hay dolor, llagas, secrecion, fiebre, picazon intensa o exposicion de riesgo, acude a un centro de salud.",
+                "No uses este resultado para descartar una ITS; muchas infecciones requieren prueba de laboratorio.",
+            ],
+            medical_notice="Esto no es un diagnostico medico.",
+        )
+
     return ImageResult(
         risk_level="Resultado preliminar: requiere confirmacion clinica",
-        detected_condition=detected_condition,
+        detected_condition=label,
         image_quality=quality,
         probabilities=probabilities,
         recommendations=[
             "Acude a un centro de salud cercano para una evaluacion presencial.",
-            "Evita relaciones sexuales hasta recibir orientacion profesional.",
             "No te automediques ni uses cremas sin indicacion medica.",
+            "Confirma con prueba de laboratorio o revision profesional.",
         ],
         medical_notice=(
-            "Esto no es un diagnostico medico. La imagen puede ser insuficiente "
-            "o parecerse a varias condiciones diferentes."
+            "Esto no es un diagnostico medico. La imagen puede parecerse a varias "
+            "condiciones y debe confirmarse con personal de salud."
         ),
     )
 
@@ -226,30 +266,57 @@ def _image_quality(content: bytes) -> str:
     return "evaluable"
 
 
-def _mock_probabilities(content: bytes, audience: str) -> dict[str, float]:
-    # Simulacion deterministica hasta conectar un modelo entrenado y validado.
-    seed = sum(content[:4096]) % 100
-    if audience == "men":
-        classes = [
-            "balanitis",
-            "herpes_genital",
-            "vph_verrugas",
-            "sifilis_lesion",
-            "otra_infeccion",
-        ]
-    else:
-        classes = [
-            "herpes_genital",
-            "vph_verrugas",
-            "sifilis_lesion",
-            "candidiasis_vaginal",
-            "otra_infeccion",
-        ]
-    scores = [((seed + index * 17) % 37) + 10 for index, _ in enumerate(classes)]
-    total = float(sum(scores))
-    return {
-        name: round(score / total, 2)
-        for name, score in sorted(
-            zip(classes, scores), key=lambda item: item[1], reverse=True
-        )
+def no_model_result(quality: str) -> ImageResult:
+    return ImageResult(
+        risk_level="No se identifican signos evaluables de una ITS en esta imagen",
+        detected_condition=None,
+        image_quality=quality,
+        probabilities={},
+        recommendations=[
+            "Todavia no hay un modelo entrenado y validado conectado al backend.",
+            "Agrega imagenes al dataset, entrena el modelo y reinicia el backend.",
+            "Si hay sintomas o exposicion de riesgo, acude a un centro de salud.",
+        ],
+        medical_notice=(
+            "Esto no es un diagnostico medico. El prototipo aun no tiene un "
+            "modelo clinico validado para identificar enfermedades por imagen."
+        ),
+    )
+
+
+def predict_image(content: bytes) -> Optional[tuple[str, float, dict[str, float]]]:
+    model = get_image_model()
+    if model is None or not _class_names:
+        return None
+    try:
+        with Image.open(BytesIO(content)) as img:
+            img = ImageOps.exif_transpose(img).convert("RGB").resize((224, 224))
+            array = np.asarray(img, dtype=np.float32)
+            batch = np.expand_dims(array, axis=0)
+        predictions = model.predict(batch, verbose=0)[0]
+    except Exception:
+        return None
+
+    best_index = int(np.argmax(predictions))
+    label = _class_names[best_index]
+    confidence = float(predictions[best_index])
+    probabilities = {
+        _class_names[index]: round(float(value), 4)
+        for index, value in enumerate(predictions)
     }
+    return label, confidence, probabilities
+
+
+def get_image_model():
+    global _image_model, _class_names
+    if _image_model is not None:
+        return _image_model
+    if tf is None or not MODEL_PATH.exists() or not CLASSES_PATH.exists():
+        return None
+    _class_names = [
+        line.strip()
+        for line in CLASSES_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    _image_model = tf.keras.models.load_model(MODEL_PATH)
+    return _image_model

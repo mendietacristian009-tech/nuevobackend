@@ -30,7 +30,20 @@ env/
 hs_err_pid*.log
 
 # ML artifacts
+ml/data/raw/**
+!ml/data/raw/
+!ml/data/raw/**/
+!ml/data/raw/**/.gitkeep
+ml/data/processed/**
+ml/clinical_dataset_builder/dataset/**
+ml/clinical_dataset_builder/metadata.csv
+ml/clinical_dataset_builder/rejected_images.csv
+ml/clinical_dataset_builder/.venv/
 ml/models/*.tflite
 ml/models/*.pt
 ml/models/*.onnx
 ml/models/*.h5
+ml/models/*.keras
+ml/models/*.json
+ml/models/*.txt
+ml/models/*.png
