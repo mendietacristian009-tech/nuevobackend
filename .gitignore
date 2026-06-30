@@ -1,0 +1,36 @@
+# Flutter/Dart
+frontend/.dart_tool/
+frontend/.flutter-plugins
+frontend/.flutter-plugins-dependencies
+frontend/build/
+frontend/**/build/
+frontend/.pub-cache/
+frontend/.pub/
+frontend/coverage/
+
+# Android/Gradle
+frontend/android/.gradle/
+frontend/android/**/.gradle/
+frontend/android/local.properties
+frontend/android/**/build/
+*.iml
+.idea/
+
+# Python/FastAPI
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Local config and logs
+.env
+*.log
+hs_err_pid*.log
+
+# ML artifacts
+ml/models/*.tflite
+ml/models/*.pt
+ml/models/*.onnx
+ml/models/*.h5
